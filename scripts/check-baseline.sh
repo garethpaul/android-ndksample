@@ -82,6 +82,21 @@ require_contains() {
   fi
 }
 
+# Pins a complete command line, not a substring. Whole-line matching is what
+# separates "the harness compiles the test" from "the harness runs the test":
+# a compile line ends in `-o "$TMP_DIR/<name>"`, so it can never satisfy an
+# exact-line pin on the bare `"$TMP_DIR/<name>"` execution line.
+require_exec_line() {
+  path=$1
+  line=$2
+  message=$3
+
+  if ! grep -Fxq -- "$line" "$ROOT_DIR/$path"; then
+    printf '%s\n' "$message" >&2
+    exit 1
+  fi
+}
+
 for path in \
   "README.md" \
   ".github/workflows/check.yml" \
@@ -298,6 +313,41 @@ require_contains "Makefile" '$(ROOT)scripts/test-demo-timeline.sh' "make test mu
 require_contains "Makefile" '$(ROOT)scripts/test-importgl-ownership.sh' "make test must run ImportGL ownership tests."
 require_contains "Makefile" '$(ROOT)scripts/test-native-sanitizers.sh' "make test must run native sanitizer tests."
 require_contains "Makefile" '$(ROOT)scripts/test-native-review-mutations.sh' "make test must run native review mutations."
+
+# Every harness above is wired into `make test` and required to exist, and the
+# compiling harnesses have their compile lines pinned. None of that pins the
+# step that actually executes the compiled binary or re-invokes the harness
+# under test, so each runner could be reduced to `exit 0` -- or keep its pinned
+# compile line while losing its exec line -- and `make check` would still pass.
+# Pin the exec invocations themselves.
+require_exec_line "scripts/test-native-size-guards.sh" '"$TMP_DIR/test-native-size-guards"' "Native size guard tests must execute the compiled size guard binary."
+require_exec_line "scripts/test-demo-timeline.sh" '"$TMP_DIR/test-demo-timeline"' "Demo timeline tests must execute the compiled timeline binary."
+require_exec_line "scripts/test-importgl-ownership.sh" '"$TMP_DIR/test-importgl-ownership"' "ImportGL ownership tests must execute the compiled ownership binary."
+for sanitizer_exec in \
+  '"$TMP_DIR/test-native-size-guards"' \
+  '"$TMP_DIR/test-demo-timeline"' \
+  '"$TMP_DIR/test-importgl-ownership"'; do
+  require_exec_line "scripts/test-native-sanitizers.sh" "$sanitizer_exec" "Native sanitizer tests must execute each sanitized binary: $sanitizer_exec"
+done
+require_exec_line "scripts/test-native-library-elf.sh" 'run_checker valid' "Hostile ELF tests must execute the ELF verifier against the valid fixture."
+require_exec_line "scripts/test-native-library-elf.sh" 'for mode in unexpected-dependency text-relocation executable-stack rpath runpath; do' "Hostile ELF tests must execute the ELF verifier against every hostile fixture."
+require_exec_line "scripts/test-native-library-elf.sh" '  if run_checker "$mode"; then' "Hostile ELF tests must assert the ELF verifier rejects each hostile fixture."
+require_exec_line "scripts/test-native-library-elf.sh" '    "$TMP_DIR/repo/scripts/check-native-library-elf.sh" >/dev/null 2>&1' "Hostile ELF tests must invoke the ELF verifier copy under test."
+for mutation_oracle in \
+  '  "$TMP_DIR/import-owner/scripts/test-importgl-ownership.sh"' \
+  '  "$TMP_DIR/timeline-reset/scripts/check-baseline.sh"' \
+  '  "$TMP_DIR/track-count/scripts/check-baseline.sh"' \
+  '  "$TMP_DIR/elf-dependency/scripts/test-native-library-elf.sh"' \
+  '  "$TMP_DIR/elf-textrel/scripts/test-native-library-elf.sh"' \
+  '  "$TMP_DIR/elf-stack/scripts/test-native-library-elf.sh"' \
+  '  "$TMP_DIR/elf-search-path/scripts/test-native-library-elf.sh"'; do
+  require_exec_line "scripts/test-native-review-mutations.sh" "$mutation_oracle" "Native review mutations must execute its oracle: $mutation_oracle"
+done
+require_exec_line "scripts/test-native-review-mutations.sh" '  if "$@" >/dev/null 2>&1; then' "Native review mutations must execute each oracle and require it to fail."
+if [ "$(grep -c '^expect_failure ' "$ROOT_DIR/scripts/test-native-review-mutations.sh" || true)" -ne 7 ]; then
+  printf '%s\n' "Native review mutations must assert all seven mutations are caught." >&2
+  exit 1
+fi
 if [ ! -x "$ROOT_DIR/scripts/check-native-library-elf.sh" ]; then
   printf '%s\n' "Native library ELF verifier must remain executable." >&2
   exit 1
